@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using FakeItEasy;
+using OSPSuite.Assets;
 using OSPSuite.BDDHelper;
 using OSPSuite.BDDHelper.Extensions;
 using OSPSuite.Core.Chart;
+using OSPSuite.Core.Chart.Mappers;
 using OSPSuite.Core.Chart.ParameterIdentifications;
 using OSPSuite.Core.Domain;
 using OSPSuite.Core.Domain.Data;
@@ -20,6 +22,7 @@ using OSPSuite.Presentation.Presenters.ParameterIdentifications;
 using OSPSuite.Presentation.Services;
 using OSPSuite.Presentation.Services.Charts;
 using OSPSuite.Presentation.Views.ParameterIdentifications;
+using OSPSuite.Utility.Extensions;
 
 namespace OSPSuite.Presentation.Presentation
 {
@@ -44,7 +47,7 @@ namespace OSPSuite.Presentation.Presentation
       private IChartEditorLayoutTask _chartEditorLayoutTask;
       protected IProjectRetriever _projectRetreiver;
       private ChartPresenterContext _chartPresenterContext;
-      private ICurveNamer _curveNamer;
+      protected ICurveNamer _curveNamer;
 
       protected override void Context()
       {
@@ -304,6 +307,113 @@ namespace OSPSuite.Presentation.Presentation
       public void should_add_the_chart_template_menu_based_on_the_chart_templates_defined_in_the_project()
       {
          A.CallTo(() => ChartEditorPresenter.AddChartTemplateMenu(_project, A<Action<CurveChartTemplate>>._)).MustHaveHappened();
+      }
+   }
+
+   public abstract class concern_for_ParameterIdentificationTimeProfileChartPresenterWithMultipleRuns : concern_for_ParameterIdentificationTimeProfileChartPresenter
+   {
+      private readonly List<DataRepository> _allDataRepositories = new List<DataRepository>();
+      protected ParameterIdentificationRunResult _runResult1;
+      protected ParameterIdentificationRunResult _runResult2;
+
+      protected override void Context()
+      {
+         base.Context();
+         _parameterIdentification.Configuration.RunMode = new MultipleParameterIdentificationRunMode();
+         _runResult1 = _parameterIdentification.Results[0];
+         _runResult2 = _parameterIdentification.Results[1];
+         AddSimulationResultsTo(_runResult1, runIndex: 1);
+         AddSimulationResultsTo(_runResult2, runIndex: 2);
+
+         A.CallTo(() => _curveNamer.CurveNameForColumn(A<ISimulation>._, A<DataColumn>._, A<bool>._))
+            .ReturnsLazily(x => x.GetArgument<DataColumn>(1).PathAsString);
+
+         recreateChartFromTemplateOnUpdate();
+         sut.InitializeAnalysis(_timeProfileAnalysis, _parameterIdentification);
+      }
+
+      protected override void Because()
+      {
+         sut.UpdateAnalysisBasedOn(_parameterIdentification);
+      }
+
+      protected void AddSimulationResultsTo(ParameterIdentificationRunResult runResult, int runIndex)
+      {
+         runResult.Index = runIndex;
+         //all simulations use the same output path and their results in one run share the same repository name
+         new[] {"Simulation1", "Simulation2"}.Each(simulationName =>
+         {
+            var simulationResult = DomainHelperForSpecs.IndividualSimulationDataRepositoryFor(simulationName);
+            simulationResult.Name = Captions.ParameterIdentification.SimulationResultsForRun(runIndex);
+            runResult.BestResult.AddResult(simulationResult);
+         });
+      }
+
+      private void recreateChartFromTemplateOnUpdate()
+      {
+         var templateMapper = new CurveChartToCurveChartTemplateMapper(A.Fake<ICloneManager>());
+         var chartFromTemplateService = new ChartFromTemplateService(A.Fake<IDimensionFactory>(), A.Fake<IKeyPathMapper>(), A.Fake<IDialogCreator>(), A.Fake<ICloneManager>(), A.Fake<IChartUpdater>());
+
+         A.CallTo(() => ChartEditorPresenter.AddDataRepositories(A<IEnumerable<DataRepository>>._))
+            .Invokes(x => _allDataRepositories.AddRange(x.GetArgument<IEnumerable<DataRepository>>(0)));
+
+         A.CallTo(() => ChartEditorPresenter.RemoveAllDataRepositories()).Invokes(x => _allDataRepositories.Clear());
+
+         A.CallTo(() => ChartEditorPresenter.AllDataColumns).ReturnsLazily(x => _allDataRepositories.SelectMany(repository => repository.Columns).ToList());
+
+         A.CallTo(() => _chartTemplatingTask.TemplateFrom(A<CurveChart>._, A<bool>._))
+            .ReturnsLazily(x => templateMapper.MapFrom(x.GetArgument<CurveChart>(0)));
+
+         A.CallTo(() => _chartTemplatingTask.InitializeChartFromTemplate(A<CurveChart>._, A<IEnumerable<DataColumn>>._, A<CurveChartTemplate>._, A<Func<DataColumn, string>>._, A<bool>._, A<bool>._))
+            .Invokes(x => chartFromTemplateService.InitializeChartFromTemplate(
+               x.GetArgument<CurveChart>(0),
+               x.GetArgument<IEnumerable<DataColumn>>(1),
+               x.GetArgument<CurveChartTemplate>(2),
+               x.GetArgument<Func<DataColumn, string>>(3)));
+      }
+
+      protected void VerifyRunIsIdentifiedInCurvesOf(ParameterIdentificationRunResult runResult)
+      {
+         var allColumns = runResult.BestResult.SimulationResults.SelectMany(x => x.AllButBaseGrid()).ToList();
+         allColumns.Count.ShouldBeEqualTo(2);
+
+         allColumns.Each(column =>
+         {
+            var curve = _timeProfileAnalysis.FindCurveWithSameData(column.BaseGrid, column);
+            curve.Name.ShouldBeEqualTo($"{runResult.Index}-{column.PathAsString}");
+            curve.Description.ShouldBeEqualTo(Captions.ParameterIdentification.CreateCurveDescription(column.PathAsString, runResult.Index, runResult.Description));
+         });
+      }
+   }
+
+   public class When_the_results_of_a_parameter_identification_with_multiple_runs_are_updated : concern_for_ParameterIdentificationTimeProfileChartPresenterWithMultipleRuns
+   {
+      [Observation]
+      public void should_identify_the_run_in_the_name_and_description_of_each_curve()
+      {
+         VerifyRunIsIdentifiedInCurvesOf(_runResult1);
+         VerifyRunIsIdentifiedInCurvesOf(_runResult2);
+      }
+   }
+
+   public class When_the_results_of_a_parameter_identification_are_updated_with_more_runs_than_displayed_in_the_time_profile : concern_for_ParameterIdentificationTimeProfileChartPresenterWithMultipleRuns
+   {
+      private ParameterIdentificationRunResult _runResult3;
+
+      protected override void Context()
+      {
+         base.Context();
+         _runResult3 = new ParameterIdentificationRunResult();
+         AddSimulationResultsTo(_runResult3, runIndex: 3);
+         _parameterIdentification.AddResult(_runResult3);
+      }
+
+      [Observation]
+      public void should_identify_the_run_in_the_name_and_description_of_each_curve()
+      {
+         VerifyRunIsIdentifiedInCurvesOf(_runResult1);
+         VerifyRunIsIdentifiedInCurvesOf(_runResult2);
+         VerifyRunIsIdentifiedInCurvesOf(_runResult3);
       }
    }
 }

@@ -69,13 +69,35 @@ namespace OSPSuite.Presentation.Presenters.ParameterIdentifications
          {
             UpdateColorForCalculationColumn(curve, column);
             curve.Visible = curveVisible;
-            curve.Description = CurveDescription(curve.Name, runResult);
+            updateRunInformation(curve, runResult);
             adjustAxes(column);
-
-            if (!_isMultipleRun) return;
-
-            curve.Name = $"{runResult.Index}-{curve.Name}";
          });
+      }
+
+      protected override void UpdateChartFromTemplate()
+      {
+         if (_chartTemplate == null)
+            return;
+
+         base.UpdateChartFromTemplate();
+
+         //Curves are recreated from the template: their description is lost and their name does not identify the run anymore
+         _parameterIdentification.Results.Each(updateRunInformationInCurvesOf);
+      }
+
+      private void updateRunInformationInCurvesOf(ParameterIdentificationRunResult runResult)
+      {
+         var allColumns = runResult.BestResult.SimulationResults.SelectMany(x => x.AllButBaseGrid()).ToList();
+         Chart.Curves.Where(curve => allColumns.Contains(curve.yData)).Each(curve => updateRunInformation(curve, runResult));
+      }
+
+      private void updateRunInformation(Curve curve, ParameterIdentificationRunResult runResult)
+      {
+         var curveName = NameForColumn(curve.yData);
+         curve.Description = CurveDescription(curveName, runResult);
+
+         if (_isMultipleRun)
+            curve.Name = $"{runResult.Index}-{curveName}";
       }
 
       private void adjustAxes(DataColumn calculatedColumn)
